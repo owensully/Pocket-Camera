@@ -15,10 +15,13 @@
 #include "User/camera.h"
 #include "User/screen.h"
 #include "User/processing.h"
+#include "User/motion.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
 #include "semphr.h"
+
+#define AUTONOMOUS_PERIOD 1000
 
 void main_user();
 

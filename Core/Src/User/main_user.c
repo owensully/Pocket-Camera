@@ -4,9 +4,11 @@ static uint8_t photograph[64][128];
 static uint8_t savedPhotograph[8][128];
 static volatile uint8_t photographSaved;
 static volatile uint8_t viewing;
+static volatile uint8_t autonomous;
 
 static SemaphoreHandle_t shutterButtonSemaphore;
 static SemaphoreHandle_t viewButtonSemaphore;
+static SemaphoreHandle_t modeButtonSemaphore;
 static SemaphoreHandle_t viewSemaphore;
 static SemaphoreHandle_t photographSemaphore;
 static SemaphoreHandle_t displaySemaphore;
@@ -28,6 +30,10 @@ void HAL_GPIO_EXTI_Callback(uint16_t pin)
 	{
 		xSemaphoreGiveFromISR( viewButtonSemaphore, &xHigherPriorityTaskWoken );
 	}
+	else if ( pin == MODE_Pin && modeButtonSemaphore != NULL )
+	{
+		xSemaphoreGiveFromISR( modeButtonSemaphore, &xHigherPriorityTaskWoken );
+	}
 
 	portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
 }
@@ -39,6 +45,8 @@ static void CaptureTask( void *arg )
 		vTaskDelay( pdMS_TO_TICKS(2000) );
 	}
 
+	TickType_t lastCapture = xTaskGetTickCount();
+
 	while ( 1 )
 	{
 		if ( xSemaphoreTake( viewSemaphore, 0 ) == pdTRUE )
@@ -48,6 +56,9 @@ static void CaptureTask( void *arg )
 			xSemaphoreTake( viewSemaphore, portMAX_DELAY );
 			viewing = 0;
 		}
+
+		if ( autonomous ) vTaskDelayUntil( &lastCapture, pdMS_TO_TICKS( AUTONOMOUS_PERIOD ) );
+		else lastCapture = xTaskGetTickCount();
 
 		xSemaphoreTake( photographMutex, portMAX_DELAY );
 		int ret = CameraCapture( photograph );
@@ -69,7 +80,7 @@ static void ShutterTask( void *arg )
 
 		vTaskDelay( pdMS_TO_TICKS( 10 ) );
 		if ( HAL_GPIO_ReadPin( SHUTTER_GPIO_Port, SHUTTER_Pin ) == GPIO_PIN_SET ) continue;
-		if ( viewing ) continue;
+		if ( viewing || autonomous ) continue;
 
 		xSemaphoreTake( photographMutex, portMAX_DELAY );
 		memcpy( savedPhotograph, processedPhotograph, sizeof savedPhotograph );
@@ -88,12 +99,33 @@ static void ViewTask( void *arg )
 
 		vTaskDelay( pdMS_TO_TICKS( 10 ) );
 		if ( HAL_GPIO_ReadPin( VIEW_GPIO_Port, VIEW_Pin ) == GPIO_PIN_SET ) continue;
+		if ( autonomous && !viewing ) continue;
 
 		xSemaphoreTake( photographMutex, portMAX_DELAY );
 		if ( photographSaved ) xSemaphoreGive( viewSemaphore );
 		xSemaphoreGive( photographMutex );
 
 		xSemaphoreTake( viewButtonSemaphore, 0 );
+	}
+}
+
+static void ModeTask( void *arg )
+{
+	while ( 1 )
+	{
+		xSemaphoreTake( modeButtonSemaphore, portMAX_DELAY );
+
+		vTaskDelay( pdMS_TO_TICKS( 10 ) );
+		if ( HAL_GPIO_ReadPin( MODE_GPIO_Port, MODE_Pin ) == GPIO_PIN_SET ) continue;
+		if ( viewing ) continue;
+
+		xSemaphoreTake( photographMutex, portMAX_DELAY );
+		autonomous = !autonomous;
+		MotionReset();
+		HAL_GPIO_WritePin( MOTION_LED_GPIO_Port, MOTION_LED_Pin, GPIO_PIN_RESET );
+		xSemaphoreGive( photographMutex );
+
+		xSemaphoreTake( modeButtonSemaphore, 0 );
 	}
 }
 
@@ -107,6 +139,13 @@ static void DisplayTask( void *arg )
 
 		xSemaphoreTake( photographMutex, portMAX_DELAY );
 		ProcessPhotograph( photograph );
+		if ( autonomous )
+		{
+			if ( MotionDetect( processedPhotograph ) )
+				HAL_GPIO_WritePin( MOTION_LED_GPIO_Port, MOTION_LED_Pin, GPIO_PIN_SET );
+			else
+				HAL_GPIO_WritePin( MOTION_LED_GPIO_Port, MOTION_LED_Pin, GPIO_PIN_RESET );
+		}
 		xSemaphoreGive( photographMutex );
 
 		ScreenDisplay( processedPhotograph );
@@ -130,6 +169,7 @@ void main_user(){
 
 	shutterButtonSemaphore = xSemaphoreCreateBinary();
 	viewButtonSemaphore = xSemaphoreCreateBinary();
+	modeButtonSemaphore = xSemaphoreCreateBinary();
 	viewSemaphore = xSemaphoreCreateBinary();
 	photographSemaphore = xSemaphoreCreateBinary();
 	displaySemaphore = xSemaphoreCreateBinary();
@@ -137,6 +177,7 @@ void main_user(){
 
 	xTaskCreate( ShutterTask, "shutter", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 3, NULL);
 	xTaskCreate( ViewTask, "view", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 3, NULL);
+	xTaskCreate( ModeTask, "mode", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 3, NULL);
 	xTaskCreate( CaptureTask, "capture", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 2, NULL);
 	xTaskCreate( DisplayTask, "display", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 1, NULL);
 
