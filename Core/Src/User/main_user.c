@@ -1,9 +1,15 @@
 #include "User/main_user.h"
 
 static uint8_t photograph[64][128];
+static uint8_t savedPhotograph[8][128];
+static volatile uint8_t photographSaved;
+static volatile uint8_t viewing;
 
 static SemaphoreHandle_t shutterButtonSemaphore;
+static SemaphoreHandle_t viewButtonSemaphore;
+static SemaphoreHandle_t viewSemaphore;
 static SemaphoreHandle_t photographSemaphore;
+static SemaphoreHandle_t displaySemaphore;
 static SemaphoreHandle_t photographMutex;
 
 void HAL_GPIO_EXTI_Callback(uint16_t pin)
@@ -18,6 +24,10 @@ void HAL_GPIO_EXTI_Callback(uint16_t pin)
 	{
 		xSemaphoreGiveFromISR( shutterButtonSemaphore, &xHigherPriorityTaskWoken );
 	}
+	else if ( pin == VIEW_Pin && viewButtonSemaphore != NULL )
+	{
+		xSemaphoreGiveFromISR( viewButtonSemaphore, &xHigherPriorityTaskWoken );
+	}
 
 	portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
 }
@@ -31,18 +41,59 @@ static void CaptureTask( void *arg )
 
 	while ( 1 )
 	{
-		xSemaphoreTake( shutterButtonSemaphore, portMAX_DELAY );
-
-		vTaskDelay( pdMS_TO_TICKS( 20 ) );
-		if ( HAL_GPIO_ReadPin( SHUTTER_GPIO_Port, SHUTTER_Pin ) == GPIO_PIN_SET ) continue;
+		if ( xSemaphoreTake( viewSemaphore, 0 ) == pdTRUE )
+		{
+			viewing = 1;
+			ScreenDisplay( savedPhotograph );
+			xSemaphoreTake( viewSemaphore, portMAX_DELAY );
+			viewing = 0;
+		}
 
 		xSemaphoreTake( photographMutex, portMAX_DELAY );
 		int ret = CameraCapture( photograph );
 		xSemaphoreGive( photographMutex );
 
-		if ( ret == 0 ) xSemaphoreGive( photographSemaphore );
+		if ( ret == 0 )
+		{
+			xSemaphoreGive( photographSemaphore );
+			xSemaphoreTake( displaySemaphore, portMAX_DELAY );
+		}
+	}
+}
+
+static void ShutterTask( void *arg )
+{
+	while ( 1 )
+	{
+		xSemaphoreTake( shutterButtonSemaphore, portMAX_DELAY );
+
+		vTaskDelay( pdMS_TO_TICKS( 10 ) );
+		if ( HAL_GPIO_ReadPin( SHUTTER_GPIO_Port, SHUTTER_Pin ) == GPIO_PIN_SET ) continue;
+		if ( viewing ) continue;
+
+		xSemaphoreTake( photographMutex, portMAX_DELAY );
+		memcpy( savedPhotograph, processedPhotograph, sizeof savedPhotograph );
+		photographSaved = 1;
+		xSemaphoreGive( photographMutex );
 
 		xSemaphoreTake( shutterButtonSemaphore, 0 );
+	}
+}
+
+static void ViewTask( void *arg )
+{
+	while ( 1 )
+	{
+		xSemaphoreTake( viewButtonSemaphore, portMAX_DELAY );
+
+		vTaskDelay( pdMS_TO_TICKS( 10 ) );
+		if ( HAL_GPIO_ReadPin( VIEW_GPIO_Port, VIEW_Pin ) == GPIO_PIN_SET ) continue;
+
+		xSemaphoreTake( photographMutex, portMAX_DELAY );
+		if ( photographSaved ) xSemaphoreGive( viewSemaphore );
+		xSemaphoreGive( photographMutex );
+
+		xSemaphoreTake( viewButtonSemaphore, 0 );
 	}
 }
 
@@ -59,6 +110,8 @@ static void DisplayTask( void *arg )
 		xSemaphoreGive( photographMutex );
 
 		ScreenDisplay( processedPhotograph );
+
+		xSemaphoreGive( displaySemaphore );
 	}
 }
 
@@ -76,9 +129,14 @@ void main_user(){
 	util_init();
 
 	shutterButtonSemaphore = xSemaphoreCreateBinary();
+	viewButtonSemaphore = xSemaphoreCreateBinary();
+	viewSemaphore = xSemaphoreCreateBinary();
 	photographSemaphore = xSemaphoreCreateBinary();
+	displaySemaphore = xSemaphoreCreateBinary();
 	photographMutex = xSemaphoreCreateMutex();
 
+	xTaskCreate( ShutterTask, "shutter", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 3, NULL);
+	xTaskCreate( ViewTask, "view", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 3, NULL);
 	xTaskCreate( CaptureTask, "capture", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 2, NULL);
 	xTaskCreate( DisplayTask, "display", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 1, NULL);
 

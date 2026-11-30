@@ -94,6 +94,9 @@ void Error_Handler(void);
 #define CAM_D7_GPIO_Port GPIOC
 #define CAM_XCLK_Pin GPIO_PIN_8
 #define CAM_XCLK_GPIO_Port GPIOA
+#define VIEW_Pin GPIO_PIN_11
+#define VIEW_GPIO_Port GPIOA
+#define VIEW_EXTI_IRQn EXTI15_10_IRQn
 #define TMS_Pin GPIO_PIN_13
 #define TMS_GPIO_Port GPIOA
 #define TCK_Pin GPIO_PIN_14
