@@ -1,44 +1,88 @@
-/*
- * main_user.c
- *
- *  Created on: Aug 8, 2022
- *      Author: Andre Hendricks
- */
-
-#include <stdio.h>
-
-//STM32 generated header files
-#include "main.h"
-
-//User generated header files
 #include "User/main_user.h"
-#include "User/util.h"
 
-//Required FreeRTOS header files
-#include "FreeRTOS.h"
-#include "task.h"
+static uint8_t photograph[64][128];
 
-char main_string[50];
-uint32_t main_counter = 0;
+static SemaphoreHandle_t shutterButtonSemaphore;
+static SemaphoreHandle_t photographSemaphore;
+static SemaphoreHandle_t photographMutex;
 
-static void main_task(void *param){
+void HAL_GPIO_EXTI_Callback(uint16_t pin)
+{
+	BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
-	while(1){
-		print_str("Main task loop executing\r\n");
-		sprintf(main_string,"Main task iteration: 0x%08lx\r\n",main_counter++);
-		print_str(main_string);
-		vTaskDelay(1000/portTICK_RATE_MS);
+	if ( pin == CAM_VSYNC_Pin )
+	{
+		CameraVSYNCISR( &xHigherPriorityTaskWoken );
+	}
+	else if ( pin == SHUTTER_Pin && shutterButtonSemaphore != NULL )
+	{
+		xSemaphoreGiveFromISR( shutterButtonSemaphore, &xHigherPriorityTaskWoken );
+	}
+
+	portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
+}
+
+static void CaptureTask( void *arg )
+{
+	while ( CameraInit() != 0 )
+	{
+		vTaskDelay( pdMS_TO_TICKS(2000) );
+	}
+
+	while ( 1 )
+	{
+		xSemaphoreTake( shutterButtonSemaphore, portMAX_DELAY );
+
+		vTaskDelay( pdMS_TO_TICKS( 20 ) );
+		if ( HAL_GPIO_ReadPin( SHUTTER_GPIO_Port, SHUTTER_Pin ) == GPIO_PIN_SET ) continue;
+
+		xSemaphoreTake( photographMutex, portMAX_DELAY );
+		int ret = CameraCapture( photograph );
+		xSemaphoreGive( photographMutex );
+
+		if ( ret == 0 ) xSemaphoreGive( photographSemaphore );
+
+		xSemaphoreTake( shutterButtonSemaphore, 0 );
 	}
 }
 
+static void DisplayTask( void *arg )
+{
+	ScreenInit();
+
+	while ( 1 )
+	{
+		xSemaphoreTake( photographSemaphore, portMAX_DELAY );
+
+		xSemaphoreTake( photographMutex, portMAX_DELAY );
+		ProcessPhotograph( photograph );
+		xSemaphoreGive( photographMutex );
+
+		ScreenDisplay( processedPhotograph );
+	}
+}
 
 void main_user(){
+
+	// configure input clock on camera
+	GPIO_InitTypeDef xclk = {
+			.Pin = CAM_XCLK_Pin,
+			.Mode = GPIO_MODE_AF_PP,
+			.Pull = GPIO_NOPULL,
+	        .Speed = GPIO_SPEED_FREQ_MEDIUM,
+			.Alternate = GPIO_AF0_MCO };
+	HAL_GPIO_Init(CAM_XCLK_GPIO_Port, &xclk);
+
 	util_init();
 
-	xTaskCreate(main_task,"Main Task", configMINIMAL_STACK_SIZE + 100, NULL, tskIDLE_PRIORITY + 2, NULL);
+	shutterButtonSemaphore = xSemaphoreCreateBinary();
+	photographSemaphore = xSemaphoreCreateBinary();
+	photographMutex = xSemaphoreCreateMutex();
+
+	xTaskCreate( CaptureTask, "capture", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 2, NULL);
+	xTaskCreate( DisplayTask, "display", configMINIMAL_STACK_SIZE + 128, NULL, tskIDLE_PRIORITY + 1, NULL);
 
 	vTaskStartScheduler();
 
 	while(1);
-
 }
