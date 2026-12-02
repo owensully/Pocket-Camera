@@ -358,7 +358,7 @@ int CameraInit( void )
 	CameraWriteRegister( REG_COM3, COM3_DCWEN );
 	CameraWriteTable( qqvga_ov7670 );
 	CameraWriteRegister( REG_DBLV, DBLV_BYPASS );
-	CameraWriteRegister( REG_CLKRC, 7 );
+	CameraWriteRegister( REG_CLKRC, 15 );
 
 	vTaskDelay( pdMS_TO_TICKS( 300 ) );
 	return 0;
